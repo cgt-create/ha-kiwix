@@ -519,8 +519,9 @@ async def management_ui():
             }
             
             try {
-                const response = await fetch(`${apiBase}/zim/${encodeURIComponent(filename)}`, {
+                const response = await fetch(`/api/zim/${encodeURIComponent(filename)}`, {
                     method: 'DELETE'
+                });
                 });
                 
                 if (response.ok) {
