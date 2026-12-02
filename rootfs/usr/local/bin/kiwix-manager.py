@@ -517,13 +517,12 @@ async def management_ui():
             if (!confirm(`Are you sure you want to delete "${filename}"?`)) {
                 return;
             }
-            
+        
             try {
                 const response = await fetch(`/api/zim/${encodeURIComponent(filename)}`, {
                     method: 'DELETE'
                 });
-                });
-                
+        
                 if (response.ok) {
                     showStatus(`File "${filename}" deleted successfully.`, 'success');
                     loadFiles();
