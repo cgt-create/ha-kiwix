@@ -123,50 +123,210 @@ def add_zim_to_library(filepath: Path, library_xml: Path):
 
 
 def download_file_with_progress(url: str, filepath: Path, job_id: str):
-    """Download file with progress tracking."""
+    """
+    Download a ZIM file with HTTP Range resume support.
+
+    Partial downloads are stored as .zim.part files.
+    Completed downloads are renamed to .zim and added to library.xml.
+    """
     import urllib.request
     import urllib.error
-    
+    import re
+
+    CHUNK_SIZE = 1024 * 1024  # 1 MB
+    MAX_RETRIES = 20
+    RETRY_DELAY = 15
+    TIMEOUT = 120
+
+    part_path = filepath.with_name(filepath.name + ".part")
+
+    job = download_jobs[job_id]
+    job["status"] = "downloading"
+    job["progress"] = 0
+
+    def update_progress(downloaded, total):
+        job["downloaded"] = downloaded
+        job["total_size"] = total
+        if total:
+            job["progress"] = min(
+                int(downloaded * 100 / total), 100
+            )
+
     try:
-        logger.info(f"Starting download: {url} -> {filepath}")
-        download_jobs[job_id]["status"] = "downloading"
-        download_jobs[job_id]["progress"] = 0
-        
-        def report_progress(block_num, block_size, total_size):
-            if total_size > 0:
-                downloaded = block_num * block_size
-                progress = min(int((downloaded / total_size) * 100), 100)
-                download_jobs[job_id]["progress"] = progress
-                download_jobs[job_id]["downloaded"] = downloaded
-                download_jobs[job_id]["total_size"] = total_size
-                logger.info(f"Download progress: {progress}% ({format_size(downloaded)}/{format_size(total_size)})")
-        
-        urllib.request.urlretrieve(url, filepath, reporthook=report_progress)
-        
-        # Verify file was downloaded
-        if filepath.exists() and filepath.stat().st_size > 0:
-            download_jobs[job_id]["status"] = "completed"
-            download_jobs[job_id]["progress"] = 100
-            download_jobs[job_id]["file_size"] = filepath.stat().st_size
-            logger.info(f"Download completed: {filepath.name} ({format_size(filepath.stat().st_size)})")
-            
-            # Add to library.xml
-            library_xml = filepath.parent / "library.xml"
-            if add_zim_to_library(filepath, library_xml):
-                logger.info(f"ZIM file {filepath.name} added to library successfully")
-            else:
-                logger.warning(f"ZIM file {filepath.name} downloaded but failed to add to library")
-        else:
-            download_jobs[job_id]["status"] = "failed"
-            download_jobs[job_id]["error"] = "Downloaded file is empty or doesn't exist"
-            logger.error(f"Download failed: file is empty")
-            
-    except Exception as e:
-        download_jobs[job_id]["status"] = "failed"
-        download_jobs[job_id]["error"] = str(e)
-        logger.error(f"Download error: {e}")
-        if filepath.exists():
-            filepath.unlink()
+        for attempt in range(MAX_RETRIES):
+
+            existing_size = (
+                part_path.stat().st_size
+                if part_path.exists()
+                else 0
+            )
+
+            headers = {
+                "User-Agent": "Kiwix-HA-Downloader/2.0"
+            }
+
+            if existing_size:
+                headers["Range"] = f"bytes={existing_size}-"
+
+            request = urllib.request.Request(
+                url,
+                headers=headers
+            )
+
+            try:
+                with urllib.request.urlopen(
+                    request,
+                    timeout=TIMEOUT
+                ) as response:
+
+                    status = response.status
+                    content_length = response.headers.get(
+                        "Content-Length"
+                    )
+
+                    content_range = response.headers.get(
+                        "Content-Range"
+                    )
+
+                    # Determine whether the server accepted resume.
+                    if existing_size and status == 206:
+
+                        match = re.fullmatch(
+                            r"bytes (\d+)-(\d+)/(\d+)",
+                            content_range or ""
+                        )
+
+                        if not match:
+                            raise RuntimeError(
+                                "Invalid Content-Range response"
+                            )
+
+                        start, end, total = map(
+                            int, match.groups()
+                        )
+
+                        if start != existing_size:
+                            raise RuntimeError(
+                                "Server returned incorrect resume offset"
+                            )
+
+                        if end < start or end >= total:
+                            raise RuntimeError(
+                                "Invalid Content-Range boundaries"
+                            )
+
+                        mode = "ab"
+
+                    elif status == 200:
+
+                        # Server ignored Range request.
+                        # Restart safely rather than appending duplicate data.
+                        total = (
+                            int(content_length)
+                            if content_length
+                            else 0
+                        )
+
+                        mode = "wb"
+                        existing_size = 0
+
+                    else:
+                        raise RuntimeError(
+                            f"Unexpected HTTP status: {status}"
+                        )
+
+                    downloaded = existing_size
+
+                    logger.info(
+                        f"Download attempt {attempt + 1}: "
+                        f"{format_size(existing_size)} / "
+                        f"{format_size(total)}"
+                    )
+
+                    with open(part_path, mode) as output:
+
+                        while True:
+                            chunk = response.read(CHUNK_SIZE)
+
+                            if not chunk:
+                                break
+
+                            output.write(chunk)
+                            downloaded += len(chunk)
+
+                            update_progress(downloaded, total)
+
+                    # Verify completion.
+                    final_size = part_path.stat().st_size
+
+                    if not total:
+                        raise RuntimeError(
+                            "Server did not provide a verifiable total size"
+                        )
+
+                    if final_size != total:
+                        raise RuntimeError(
+                            f"Incomplete download: "
+                            f"{final_size} of {total} bytes"
+                        )
+
+                    # Only publish a fully downloaded file.
+                    os.replace(part_path, filepath)
+
+                    logger.info(
+                        f"Download completed: {filepath.name} "
+                        f"({format_size(final_size)})"
+                    )
+
+                    job["status"] = "completed"
+                    job["progress"] = 100
+                    job["downloaded"] = final_size
+                    job["total_size"] = final_size
+                    job["file_size"] = final_size
+
+                    library_xml = filepath.parent / "library.xml"
+
+                    if add_zim_to_library(filepath, library_xml):
+                        logger.info(
+                            f"Added {filepath.name} to Kiwix library"
+                        )
+                    else:
+                        logger.warning(
+                            f"Downloaded {filepath.name}, "
+                            "but library registration failed"
+                        )
+
+                    return
+
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                OSError,
+                RuntimeError
+            ) as exc:
+
+                logger.warning(
+                    f"Download attempt {attempt + 1} failed: {exc}"
+                )
+
+                if attempt == MAX_RETRIES - 1:
+                    raise
+
+                time.sleep(RETRY_DELAY)
+
+    except Exception as exc:
+
+        job["status"] = "failed"
+        job["error"] = str(exc)
+
+        logger.error(
+            f"Download failed after retries: {exc}"
+        )
+
+        # IMPORTANT:
+        # Do not delete the .part file.
+        # It can be resumed by a later download request.
 
 
 @app.get("/", response_class=HTMLResponse)
