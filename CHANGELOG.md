@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.4] - 2026-12-XX
 
-###Improved Download Manager
+### Improved Download Manager
 
-##Added
+## Added
 HTTP Range support for resumable ZIM downloads.
 Automatic retry handling for interrupted downloads.
 Disk space monitoring with a 10 GiB safety reserve.
@@ -19,14 +19,14 @@ Download progress and file size reporting.
 Duplicate download prevention.
 Improved HTTP 416 error handling.
 
-##Improved
+## Improved
 Download verification before adding files to Kiwix.
 Automatic library registration after downloads.
 Error reporting and download status tracking.
 Management interface with storage information.
 Safer handling of incomplete downloads.
 
-##Fixed
+## Fixed
 Potential corruption caused by simultaneous downloads.
 Incomplete downloads being invisible in the management interface.
 Unsafe handling of interrupted transfers.
